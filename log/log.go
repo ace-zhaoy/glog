@@ -19,13 +19,13 @@ func SetLogger(l *glog.Logger) {
 
 func init() {
 	l, err := glog.NewDefault(
+		glog.WithFormatEnabled(),
 		glog.WithStack(glog.LevelError),
 		glog.AddCallerSkip(1),
 	)
 	if err != nil {
 		panic(err)
 	}
-	l.WithFormatEnable()
 	SetLogger(l)
 }
 

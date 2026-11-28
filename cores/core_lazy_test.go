@@ -1,11 +1,64 @@
 package cores
 
 import (
+	"strconv"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 )
+
+func TestLazyCoreCheckedFields(t *testing.T) {
+	infoCore, infoLogs := observer.New(zapcore.InfoLevel)
+	errorCore, errorLogs := observer.New(zapcore.ErrorLevel)
+	sampled := zapcore.NewSamplerWithOptions(infoCore, time.Hour, 1, 0)
+	base := []zapcore.Field{zap.String("base", "original")}
+	logger := zap.New(NewLazyCore(zapcore.NewTee(sampled, errorCore), base...))
+	base[0] = zap.String("base", "changed")
+	child := logger.With(zap.String("child", "value"))
+
+	child.Info("repeated", zap.String("site", "first"))
+	child.Info("repeated", zap.String("site", "dropped"))
+	logger.Error("parent")
+
+	entries := infoLogs.All()
+	require.Len(t, entries, 2)
+	assert.Equal(t, []zapcore.Field{
+		zap.String("base", "original"), zap.String("child", "value"), zap.String("site", "first"),
+	}, entries[0].Context)
+	assert.Equal(t, []zapcore.Field{zap.String("base", "original")}, entries[1].Context)
+	require.Len(t, errorLogs.All(), 1)
+	assert.Equal(t, entries[1], errorLogs.All()[0])
+}
+
+func TestLazyCoreConcurrentWrites(t *testing.T) {
+	core, logs := observer.New(zapcore.InfoLevel)
+	base := make([]zapcore.Field, 1, 2)
+	base[0] = zap.String("base", "value")
+	lazy := NewLazyCore(core, base...)
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			if err := lazy.Write(zapcore.Entry{Message: id}, []zapcore.Field{zap.String("id", id)}); err != nil {
+				t.Error(err)
+			}
+		}(strconv.Itoa(i))
+	}
+	wg.Wait()
+
+	require.Len(t, logs.All(), 16)
+	for _, entry := range logs.All() {
+		assert.Equal(t, []zapcore.Field{base[0], zap.String("id", entry.Message)}, entry.Context)
+	}
+	assert.Equal(t, zapcore.Field{}, base[:2][1])
+}
 
 type mockCore struct {
 	enabled bool

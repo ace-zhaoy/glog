@@ -326,6 +326,13 @@ func TestLogger_check(t *testing.T) {
 		ce := logger.check(LevelInfo, "test message")
 		assert.NotEmpty(t, ce.Stack, "Expected stack trace to be added")
 	})
+
+	t.Run("caller skip beyond the stack", func(t *testing.T) {
+		l := NewLogger(&mockCore{enabled: true}, AddCaller(), WithStack(LevelInfo), WithCallerSkip(1000))
+		ce := l.check(LevelInfo, "test message")
+		assert.False(t, ce.Caller.Defined)
+		assert.Empty(t, ce.Stack)
+	})
 }
 
 func TestLogger_log(t *testing.T) {

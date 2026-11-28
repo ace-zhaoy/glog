@@ -1,7 +1,11 @@
 package glog
 
 import (
+	"bytes"
 	"testing"
+
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zapcore"
 )
 
 func TestConfig_Build(t *testing.T) {
@@ -36,21 +40,36 @@ func TestConfig_Build(t *testing.T) {
 	}
 }
 
-func TestConfig_buildOptions(t *testing.T) {
-	cfg := &Config{}
-	opts := cfg.buildOptions()
-	if len(opts) != 0 {
-		t.Error("Expected no options, but got", opts)
-	}
+func TestConfigOmittedLevel(t *testing.T) {
+	cfg := Config{Core: CoreConfig{Encoding: "json"}}
+	logger, err := cfg.Build()
+	require.NoError(t, err)
+	require.True(t, logger.Enabled(LevelInfo))
+	require.False(t, logger.Enabled(LevelDebug))
+}
 
-	cfg = &Config{
-		InitialFields: map[string]any{
-			"key1": "value1",
-			"key2": "value2",
-		},
-	}
-	opts = cfg.buildOptions()
-	if len(opts) != 1 {
-		t.Error("Expected one option, but got", opts)
+func TestConfigLazyFields(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		disabled bool
+		want     []string
+	}{
+		{"lazy", false, []string{"first", "second"}},
+		{"eager", true, []string{"original", "original"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{LazyDisabled: tt.disabled, InitialFields: map[string]any{"initial": "value"}}
+			var out bytes.Buffer
+			core := zapcore.NewCore(zapcore.NewJSONEncoder(EncoderConfig{}), zapcore.AddSync(&out), LevelInfo)
+			value := bytes.NewBufferString("original")
+			logger := NewLogger(core, cfg.buildOptions()...).With(Stringer("bound", value))
+			for i, s := range []string{"first", "second"} {
+				value.Reset()
+				value.WriteString(s)
+				logger.Info("message", "site", s)
+				require.JSONEq(t, `{"initial":"value","bound":"`+tt.want[i]+`","site":"`+s+`"}`, out.String())
+				out.Reset()
+			}
+		})
 	}
 }

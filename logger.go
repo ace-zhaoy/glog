@@ -3,9 +3,11 @@ package glog
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"time"
+
 	"github.com/ace-zhaoy/glog/stacktrace"
 	"go.uber.org/zap/zapcore"
-	"time"
 )
 
 const (
@@ -103,39 +105,44 @@ func (l *Logger) WithContext(ctx context.Context) *Logger {
 		return l
 	}
 
-	record := NewRecordWithCapacity(len(l.contextHandlers))
-	for _, handler := range l.contextHandlers {
-		handler(ctx, record)
-	}
-
 	log := l.clone()
-	log.core = l.core.With(record.Fields())
+	log.core = l.core.With(l.contextRecord(ctx, 0).Fields())
 
 	return log
+}
+
+func (l *Logger) contextRecord(ctx context.Context, extra int) *Record {
+	record := NewRecordWithCapacity(len(l.contextHandlers) + extra)
+	if ctx != nil {
+		for _, handler := range l.contextHandlers {
+			handler(ctx, record)
+		}
+	}
+	return record
 }
 
 func (l *Logger) Enabled(lvl Level) bool {
 	return l.core.Enabled(lvl)
 }
 
-func (l *Logger) check(lvl Level, msg string) (ce *zapcore.CheckedEntry) {
-	ent := zapcore.Entry{
+func (l *Logger) checkAt(lvl Level, msg string, t time.Time) *zapcore.CheckedEntry {
+	return l.core.Check(zapcore.Entry{
 		LoggerName: l.name,
-		Time:       time.Now(),
+		Time:       t,
 		Level:      lvl,
 		Message:    msg,
-	}
-	ce = l.core.Check(ent, nil)
+	}, nil)
+}
+
+func (l *Logger) check(lvl Level, msg string) *zapcore.CheckedEntry {
+	ce := l.checkAt(lvl, msg, time.Now())
 	if ce == nil {
-		return
+		return nil
 	}
 
-	addStack := false
-	if l.stackLevel != nil {
-		addStack = l.stackLevel.Enabled(ce.Level)
-	}
+	addStack := l.stackLevel != nil && l.stackLevel.Enabled(ce.Level)
 	if !l.addCaller && !addStack {
-		return
+		return ce
 	}
 
 	stackDepth := stacktrace.First
@@ -146,10 +153,18 @@ func (l *Logger) check(lvl Level, msg string) (ce *zapcore.CheckedEntry) {
 	stack := stacktrace.Capture(l.callerSkip+callerSkipOffset, stackDepth)
 	defer stack.Free()
 
-	frame, more := stack.Next()
+	frame, _ := stack.Next()
+	l.setSource(ce, frame, addStack, stack)
+	return ce
+}
+
+func (l *Logger) setSource(ce *zapcore.CheckedEntry, frame runtime.Frame, addStack bool, rest *stacktrace.Stack) {
+	if frame.PC == 0 {
+		return
+	}
 	if l.addCaller {
 		ce.Caller = zapcore.EntryCaller{
-			Defined:  frame.PC != 0,
+			Defined:  true,
 			PC:       frame.PC,
 			File:     frame.File,
 			Line:     frame.Line,
@@ -162,13 +177,30 @@ func (l *Logger) check(lvl Level, msg string) (ce *zapcore.CheckedEntry) {
 		defer formatter.Free()
 
 		formatter.FormatFrame(frame)
-		if more {
-			formatter.FormatStack(stack)
+		if rest != nil {
+			formatter.FormatStack(rest)
 		}
 
 		ce.Stack = formatter.String()
 	}
-	return ce
+}
+
+// CheckRecord checks externally captured log metadata and returns the context
+// fields for the accepted entry. The caller must Write a non-nil entry.
+// pc is a return PC from runtime.Callers; zero means the source is unknown.
+func (l *Logger) CheckRecord(ctx context.Context, lvl Level, msg string, t time.Time, pc uintptr) (*zapcore.CheckedEntry, []Field) {
+	ce := l.checkAt(lvl, msg, t)
+	if ce == nil {
+		return nil, nil
+	}
+	if pc != 0 {
+		addStack := l.stackLevel != nil && l.stackLevel.Enabled(ce.Level)
+		if l.addCaller || addStack {
+			frame, _ := runtime.CallersFrames([]uintptr{pc}).Next()
+			l.setSource(ce, frame, addStack, nil)
+		}
+	}
+	return ce, l.contextRecord(ctx, 0).Fields()
 }
 
 func (l *Logger) log(ctx context.Context, lvl Level, msg string, args ...any) {
@@ -183,18 +215,11 @@ func (l *Logger) log(ctx context.Context, lvl Level, msg string, args ...any) {
 	}
 
 	var fields []Field
-	capacity := len(l.contextHandlers)
 	if !msgFormatted {
 		fields = argsToFields(args)
-		capacity += len(fields)
 	}
 
-	record := NewRecordWithCapacity(capacity)
-	if ctx != nil && len(l.contextHandlers) > 0 {
-		for _, handler := range l.contextHandlers {
-			handler(ctx, record)
-		}
-	}
+	record := l.contextRecord(ctx, len(fields))
 	record.AddFields(fields...)
 
 	ce.Write(record.Fields()...)
@@ -210,12 +235,7 @@ func (l *Logger) logFields(ctx context.Context, lvl Level, msg string, fields ..
 		return
 	}
 
-	record := NewRecordWithCapacity(len(l.contextHandlers) + len(fields))
-	if ctx != nil && len(l.contextHandlers) > 0 {
-		for _, handler := range l.contextHandlers {
-			handler(ctx, record)
-		}
-	}
+	record := l.contextRecord(ctx, len(fields))
 	record.AddFields(fields...)
 
 	ce.Write(record.Fields()...)
