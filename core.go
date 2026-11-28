@@ -1,7 +1,9 @@
 package glog
 
 import (
+	"errors"
 	"fmt"
+
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 )
@@ -17,14 +19,20 @@ type CoreConfig struct {
 }
 
 func (c *CoreConfig) buildEncoder() (zapcore.Encoder, error) {
+	var newEncoder func(EncoderConfig) zapcore.Encoder
 	switch c.Encoding {
 	case "json":
-		return zapcore.NewJSONEncoder(c.EncoderConfig), nil
+		newEncoder = zapcore.NewJSONEncoder
 	case "console":
-		return zapcore.NewConsoleEncoder(c.EncoderConfig), nil
+		newEncoder = zapcore.NewConsoleEncoder
 	default:
 		return nil, fmt.Errorf("unsupported encoding: %s", c.Encoding)
 	}
+	cfg := c.EncoderConfig
+	if cfg.TimeKey == "" || (c.Encoding == "console" && cfg.EncodeTime == nil) {
+		return newEncoder(cfg), nil
+	}
+	return newEntryTimeEncoder(newEncoder, cfg, c.Encoding == "console"), nil
 }
 
 func (c *CoreConfig) openSinks() (zapcore.WriteSyncer, error) {
@@ -33,6 +41,9 @@ func (c *CoreConfig) openSinks() (zapcore.WriteSyncer, error) {
 }
 
 func (c *CoreConfig) Build(lvl LevelEnabler) (core Core, err error) {
+	if lvl == nil {
+		return nil, errors.New("missing level enabler")
+	}
 	enc, err := c.buildEncoder()
 	if err != nil {
 		return

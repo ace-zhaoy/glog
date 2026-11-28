@@ -4,14 +4,17 @@ package slog
 
 import (
 	"context"
+	"log/slog"
+	"slices"
+
 	"github.com/ace-zhaoy/glog"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
-	"log/slog"
 )
 
 type Handler struct {
-	l *glog.Logger
+	l      *glog.Logger
+	groups []glog.Field // namespaces not yet populated by WithAttrs
 }
 
 var _ slog.Handler = (*Handler)(nil)
@@ -27,18 +30,21 @@ func (h *Handler) Enabled(_ context.Context, lvl slog.Level) bool {
 }
 
 func (h *Handler) Handle(ctx context.Context, record slog.Record) error {
-	lvl := LevelConverter(record.Level)
-	if !h.l.Enabled(lvl) {
+	ce, fields := h.l.CheckRecord(ctx, LevelConverter(record.Level), record.Message, record.Time, record.PC)
+	if ce == nil {
 		return nil
 	}
 
-	gr := glog.NewRecordWithCapacity(record.NumAttrs())
 	record.Attrs(func(attr slog.Attr) bool {
-		gr.AddFields(attr2Field(attr))
+		if f := attr2Field(attr); f.Type != zapcore.SkipType {
+			fields = append(fields, f)
+		}
 		return true
 	})
-
-	h.l.LogFields(ctx, lvl, record.Message, gr.Fields()...)
+	if len(fields) != 0 && len(h.groups) != 0 {
+		fields = append(slices.Clip(h.groups), fields...)
+	}
+	ce.Write(fields...)
 	return nil
 }
 
@@ -47,27 +53,26 @@ func (h *Handler) WithAttrs(attrs []slog.Attr) slog.Handler {
 		return h
 	}
 
-	fields := make([]any, 0, len(attrs))
-	for _, attr := range attrs {
-		fields = append(fields, attr2Field(attr))
+	fields := make([]any, 0, len(h.groups)+len(attrs))
+	for _, group := range h.groups {
+		fields = append(fields, group)
 	}
-	cloned := h.clone()
-	cloned.l = cloned.l.With(fields...)
-	return cloned
+	for _, attr := range attrs {
+		if f := attr2Field(attr); f.Type != zapcore.SkipType {
+			fields = append(fields, f)
+		}
+	}
+	if len(fields) == len(h.groups) {
+		return h
+	}
+	return &Handler{l: h.l.With(fields...)}
 }
 
 func (h *Handler) WithGroup(name string) slog.Handler {
 	if name == "" {
 		return h
 	}
-	cloned := h.clone()
-	cloned.l = cloned.l.With(glog.Namespace(name))
-	return cloned
-}
-
-func (h *Handler) clone() *Handler {
-	cloned := *h
-	return &cloned
+	return &Handler{l: h.l, groups: append(slices.Clip(h.groups), glog.Namespace(name))}
 }
 
 func LevelConverter(lvl slog.Level) glog.Level {
@@ -84,6 +89,7 @@ func LevelConverter(lvl slog.Level) glog.Level {
 }
 
 func attr2Field(attr slog.Attr) glog.Field {
+	attr.Value = attr.Value.Resolve()
 	if attr.Equal(slog.Attr{}) {
 		return zap.Skip()
 	}
@@ -104,38 +110,29 @@ func attr2Field(attr slog.Attr) glog.Field {
 	case slog.KindUint64:
 		return zap.Uint64(attr.Key, attr.Value.Uint64())
 	case slog.KindGroup:
-		if len(attr.Value.Group()) == 0 {
+		var val group
+		for _, child := range attr.Value.Group() {
+			if f := attr2Field(child); f.Type != zapcore.SkipType {
+				val = append(val, f)
+			}
+		}
+		if len(val) == 0 {
 			return zap.Skip()
 		}
-		val := group(attr.Value.Group())
 		if attr.Key == "" {
 			return zap.Inline(val)
 		}
 		return zap.Object(attr.Key, val)
-	case slog.KindLogValuer:
-		return zap.Inline(logValuer{attr})
 	default:
 		return zap.Any(attr.Key, attr.Value.Any())
 	}
 }
 
-type logValuer struct {
-	attr slog.Attr
-}
-
-func (lv logValuer) MarshalLogObject(enc zapcore.ObjectEncoder) error {
-	attr2Field(slog.Attr{
-		Key:   lv.attr.Key,
-		Value: lv.attr.Value.Resolve(),
-	}).AddTo(enc)
-	return nil
-}
-
-type group []slog.Attr
+type group []glog.Field
 
 func (g group) MarshalLogObject(enc zapcore.ObjectEncoder) error {
-	for _, attr := range g {
-		attr2Field(attr).AddTo(enc)
+	for _, f := range g {
+		f.AddTo(enc)
 	}
 	return nil
 }

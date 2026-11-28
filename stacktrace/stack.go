@@ -119,8 +119,15 @@ func newFormatter(b *bytes.Buffer) *Formatter {
 }
 
 func (sf *Formatter) FormatStack(stack *Stack) {
-	for frame, more := stack.Next(); more; frame, more = stack.Next() {
+	for {
+		frame, more := stack.Next()
+		if frame.PC == 0 || (!more && frame.Function == "runtime.goexit") {
+			return
+		}
 		sf.FormatFrame(frame)
+		if !more {
+			return
+		}
 	}
 }
 

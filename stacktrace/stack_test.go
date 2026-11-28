@@ -15,6 +15,13 @@ func TestCapture(t *testing.T) {
 	assert.True(t, strings.Contains(stackStr, "TestCapture"), "Expected stack trace to contain function name")
 }
 
+func TestCaptureFirst(t *testing.T) {
+	stack := Capture(0, First)
+	defer stack.Free()
+	assert.Contains(t, stack.String(), "TestCaptureFirst")
+	assert.Empty(t, stack.String(), "an exhausted stack must not format a zero frame")
+}
+
 func TestFormatter(t *testing.T) {
 	stack := Capture(0, Full)
 	formatter := GetFormatter()

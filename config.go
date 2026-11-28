@@ -31,7 +31,7 @@ func (c *Config) buildOptions() []Option {
 		opts = append(opts, WithName(c.Name))
 	}
 
-	if c.LazyDisabled {
+	if !c.LazyDisabled {
 		opts = append(opts, WrapCore(func(core Core) Core {
 			return cores.NewLazyCore(core)
 		}))
@@ -102,7 +102,11 @@ func (c *Config) buildOptions() []Option {
 }
 
 func (c *Config) Build(opts ...Option) (*Logger, error) {
-	core, err := c.Core.Build(c.Level)
+	level := c.Level
+	if level == nil {
+		level = LevelInfo
+	}
+	core, err := c.Core.Build(level)
 	if err != nil {
 		return nil, err
 	}

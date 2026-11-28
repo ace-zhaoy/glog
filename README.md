@@ -136,6 +136,38 @@ func main() {
 }
 ```
 
+### Field binding
+
+Loggers built with `Config.Build` (including `NewDefault`) bind `InitialFields` and
+`Logger.With` fields lazily. For example, a `glog.Stringer` field is evaluated for
+each entry that passes the configured level and sampler. Set `LazyDisabled: true`
+to capture its value at binding time instead. `NewLogger` uses the binding
+behavior of the core you supply.
+
+When `Config.Level` is omitted, the minimum level is Info. `NewDefaultConfig`
+explicitly sets it to Debug.
+
+### Using `log/slog` (Go 1.21+)
+
+```go
+import (
+	"log/slog"
+
+	"github.com/ace-zhaoy/glog"
+	glogslog "github.com/ace-zhaoy/glog/slog"
+)
+
+// Given a *glog.Logger:
+func logRequest(logger *glog.Logger) {
+	slog.New(glogslog.NewHandler(logger)).Info("request finished", "status", 200)
+}
+```
+
+The adapter uses the timestamp and source PC from the `slog.Record`, so no
+`AddCallerSkip` adjustment is needed. An absent PC produces no caller or stack;
+when stack logging is enabled, a record can supply only its original call-site
+frame. The configured JSON and console encoders omit a zero record timestamp.
+
 ### Customizing Logger
 
 ```go
